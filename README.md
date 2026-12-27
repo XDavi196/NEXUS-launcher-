@@ -1,34 +1,29 @@
 # NEXUS Launcher
 
-Um frontend de emulação para Android, com visual inspirado nos consoles portáteis. A ideia é reunir seus jogos em um só lugar.
+Frontend de emulação para Android, com interface de console.
 
-> **Status: começo do projeto.** A interface existe, mas o app ainda não lista nem abre jogos.
+> Em desenvolvimento: ainda não abre os jogos nos emuladores.
 
-## Os três modos
+## O que faz
 
-| Modo | Inspiração | Como é hoje |
-|---|---|---|
-| **XMB** | PSP | Seções no topo e onda animada |
-| **OS Vita** | PS Vita | Dock redondo e blocos circulares |
-| **Normal** | ZNeko e iiSU | Grade de blocos e dock embaixo |
+- Lista as ROMs de uma pasta que você escolhe (sem subpastas), em grade de 3 linhas.
+- **SteamGridDB:** toque em um jogo para baixar a capa.
+- **RetroAchievements:** mostra seus pontos.
+- **NEX Shop:** ainda sem API.
+- L1/R1 trocam de seção.
 
-Troque em **Ajustes → Modo de interface**. O app lembra a sua escolha.
+## Configuração
 
-## Como funciona
+Em **Ajustes**, escolha a pasta de ROMs e informe as suas chaves do SteamGridDB e do RetroAchievements. Elas ficam cifradas no aparelho.
 
-- Três seções: **Jogos**, **NEX Shop** e **Ajustes**.
-- Toque nos ícones ou use **L1/R1** no controle. O item em foco cresce e ganha borda.
-- A barra de status mostra hora, data e bateria.
-- A NEX Shop (`Shop.kt`) ainda não tem API: só avisa que não está configurada.
+## APK
 
-## Como gerar o APK
+Abra **Actions → APK** e baixe **nexus-debug**. Requer Android 8.0 ou superior.
 
-Abra **Actions → APK**, entre na execução mais recente e baixe **nexus-debug** em **Artifacts**. Requer Android 8.0 ou superior.
+## Falta
 
-## Próximos passos
-
-- [ ] Biblioteca de jogos e abertura nos emuladores
-- [ ] Cartuchos 3D no XMB
+- [ ] Abrir jogos nos emuladores
+- [ ] ScreenScraper
+- [ ] iiDB (precisa de uma API documentada)
+- [ ] Discord
 - [ ] API da NEX Shop
-- [ ] Testes automatizados
-- [ ] Versão para Windows

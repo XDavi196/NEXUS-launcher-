@@ -1,12 +1,16 @@
 package com.nexus.launcher
 
+import android.content.Intent
+import android.graphics.BitmapFactory
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.compose.animation.core.*
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
@@ -18,24 +22,30 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.sin
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-enum class Mode(val label: String) { XMB("XMB"), VITA("OS Vita"), NORMAL("Normal") }
 enum class Section(val label: String, val icon: ImageVector) {
     GAMES("Jogos", Icons.Filled.PlayArrow),
+    TROPHIES("Conquistas", Icons.Filled.Star),
     SHOP("NEX Shop", Icons.Filled.ShoppingCart),
     SETTINGS("Ajustes", Icons.Filled.Settings)
 }
@@ -46,33 +56,89 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val secrets = Secrets(this)
         val prefs = getPreferences(MODE_PRIVATE)
         setContent {
-            var mode by remember {
-                mutableStateOf(Mode.entries.firstOrNull { it.name == prefs.getString("mode", null) } ?: Mode.XMB)
+            var folder by remember { mutableStateOf(prefs.getString("folder", "") ?: "") }
+            var games by remember { mutableStateOf(emptyList<String>()) }
+            var title by remember { mutableStateOf("NEXUS") }
+            var message by remember { mutableStateOf("") }
+            var covers by remember { mutableIntStateOf(0) }
+            val scope = rememberCoroutineScope()
+            LaunchedEffect(folder) {
+                games = withContext(Dispatchers.IO) { listRoms(this@MainActivity, folder) }
+            }
+            val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                if (uri != null) {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    folder = uri.toString()
+                    prefs.edit().putString("folder", folder).apply()
+                }
+            }
+            fun run(task: () -> String) {
+                scope.launch {
+                    message = "Buscando..."
+                    message = withContext(Dispatchers.IO) {
+                        // Sem detalhes da exceção: a URL pode conter a chave.
+                        runCatching(task).getOrElse { "Falhou. Confira a internet e a chave." }
+                    }
+                    covers++
+                }
             }
             MaterialTheme(colorScheme = darkColorScheme()) {
-                val colors = when (mode) {
-                    Mode.XMB -> listOf(Color(0xFF050F33), Color(0xFF12608A))
-                    Mode.VITA -> listOf(Color(0xFF0C8BC4), Color(0xFF5B3E99))
-                    Mode.NORMAL -> listOf(Color(0xFF17151F), Color(0xFF34284F))
-                }
-                Surface(color = Color.Transparent, contentColor = Color.White,
-                    modifier = Modifier.fillMaxSize().background(Brush.linearGradient(colors))) {
-                    if (mode == Mode.XMB) Wave()
-                    Column(Modifier.safeDrawingPadding().padding(horizontal = 24.dp, vertical = 12.dp),
+                Surface(color = Color.Transparent, contentColor = Color.White, modifier = Modifier.fillMaxSize()
+                    .background(Brush.linearGradient(listOf(Color(0xFF1B2448), Color(0xFF3B2A63))))) {
+                    Column(Modifier.safeDrawingPadding().padding(horizontal = 24.dp, vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally) {
-                        StatusBar()
-                        if (mode == Mode.XMB) Dock(mode)
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
-                            Content(mode) {
-                                mode = it
-                                prefs.edit().putString("mode", it.name).apply()
+                        TopBar(if (section == Section.GAMES) title else section.label)
+                        Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp)
+                            .background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp)).padding(8.dp),
+                            contentAlignment = Alignment.Center) {
+                            when (section) {
+                                Section.GAMES -> if (games.isEmpty()) {
+                                    Button(onClick = { picker.launch(null) }) { Text("Escolher pasta de ROMs") }
+                                } else {
+                                    LazyHorizontalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        items(games) { game ->
+                                            GameTile(game, covers, { title = game.substringBeforeLast('.') }) {
+                                                val key = secrets.get("sgdb")
+                                                if (key.isEmpty()) message = "Coloque a chave do SteamGridDB em Ajustes"
+                                                else run { fetchCover(this@MainActivity, game, key) }
+                                            }
+                                        }
+                                    }
+                                }
+                                Section.TROPHIES -> Button(onClick = {
+                                    val user = secrets.get("raUser")
+                                    val key = secrets.get("raKey")
+                                    if (user.isEmpty() || key.isEmpty()) message = "Configure o RetroAchievements em Ajustes"
+                                    else run { fetchPoints(user, key) }
+                                }) { Text("Atualizar meus pontos") }
+                                Section.SHOP -> Text(shop.state().message())
+                                Section.SETTINGS -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { picker.launch(null) }) { Text("Pasta de ROMs") }
+                                    KeyField(secrets, "sgdb", "Chave da API do SteamGridDB", true)
+                                    KeyField(secrets, "raUser", "Usuário do RetroAchievements", false)
+                                    KeyField(secrets, "raKey", "Web API Key do RetroAchievements", true)
+                                }
                             }
                         }
-                        if (mode != Mode.XMB) Dock(mode)
-                        Text("L1 / R1  trocar seção     A  selecionar", fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.7f))
+                        Text(message, fontSize = 13.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Text("L1", fontSize = 12.sp)
+                            Section.entries.forEach { s ->
+                                IconButton(onClick = { section = s; message = "" }, modifier = Modifier.background(
+                                    Color.White.copy(alpha = if (s == section) 0.35f else 0.08f), CircleShape)) {
+                                    Icon(s.icon, s.label)
+                                }
+                            }
+                            Text("R1     A  selecionar", fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -92,103 +158,56 @@ class MainActivity : ComponentActivity() {
         section = all[(section.ordinal + step + all.size) % all.size]
         return true
     }
-
-    @Composable
-    private fun Dock(mode: Mode) {
-        Row(Modifier.padding(8.dp).background(Color.Black.copy(alpha = 0.3f), CircleShape).padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            Section.entries.forEach { s ->
-                Tile(s.label, s.icon, s == section, 56, if (mode == Mode.NORMAL) 14 else 28) { section = s }
-            }
-        }
-    }
-
-    @Composable
-    private fun Content(mode: Mode, setMode: (Mode) -> Unit) {
-        val corner = if (mode == Mode.VITA) 60 else 18
-        when (section) {
-            Section.GAMES -> Column {
-                Text("Biblioteca vazia", fontWeight = FontWeight.Bold)
-                LazyVerticalGrid(GridCells.Adaptive(96.dp), Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(12) {
-                        Box(Modifier.aspectRatio(1f).background(Color.White.copy(alpha = 0.07f), RoundedCornerShape(corner.dp))
-                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(corner.dp)))
-                    }
-                }
-            }
-            Section.SHOP -> Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
-                Icon(Icons.Filled.ShoppingCart, null, Modifier.size(64.dp))
-                Text("NEX Shop", fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                Text(shop.state().message())
-            }
-            Section.SETTINGS -> Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
-                Text("Modo de interface", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    Mode.entries.forEach { m -> Tile(m.label, Icons.Filled.Home, m == mode, 80, 20) { setMode(m) } }
-                }
-            }
-        }
-    }
 }
 
-/** Bloco com ícone: cresce no foco e funciona com toque, teclado e gamepad. */
 @Composable
-fun Tile(label: String, icon: ImageVector, selected: Boolean, size: Int, corner: Int, onClick: () -> Unit) {
+fun GameTile(game: String, version: Int, onSelect: () -> Unit, onClick: () -> Unit) {
+    val context = LocalContext.current
     var focused by remember { mutableStateOf(false) }
-    val zoom by animateFloatAsState(if (focused) 1.15f else 1f, label = "zoom")
-    val shape = RoundedCornerShape(corner.dp)
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(size.dp).scale(zoom)
-            .onFocusChanged { focused = it.isFocused }
-            .background(Color.White.copy(alpha = if (selected) 0.35f else 0.1f), shape)
-            .border(3.dp, if (focused) Color(0xFF7CF5FF) else Color.Transparent, shape)
-            .clickable(onClick = onClick),
-            contentAlignment = Alignment.Center) {
-            Icon(icon, label, Modifier.size((size / 2).dp))
+    val zoom by animateFloatAsState(if (focused) 1.08f else 1f, label = "zoom")
+    val cover by produceState<ImageBitmap?>(null, game, version) {
+        value = withContext(Dispatchers.IO) {
+            BitmapFactory.decodeFile(coverFile(context, game).path)?.asImageBitmap()
         }
-        Text(label, fontSize = 12.sp)
+    }
+    val shape = RoundedCornerShape(16.dp)
+    Box(Modifier.aspectRatio(1f).scale(zoom)
+        .onFocusChanged { focused = it.isFocused; if (it.isFocused) onSelect() }
+        .border(3.dp, if (focused) Color(0xFF7CF58A) else Color.Transparent, shape)
+        .clip(shape).background(Color.White.copy(alpha = 0.14f))
+        .clickable { onSelect(); onClick() },
+        contentAlignment = Alignment.Center) {
+        val image = cover
+        if (image != null) Image(image, game, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Text(game.substringBeforeLast('.'), Modifier.padding(6.dp), fontSize = 11.sp,
+            textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-fun StatusBar() {
+fun KeyField(secrets: Secrets, name: String, label: String, hidden: Boolean) {
+    var value by remember { mutableStateOf(secrets.get(name)) }
+    OutlinedTextField(value, { value = it; secrets.put(name, it) }, Modifier.fillMaxWidth(),
+        label = { Text(label) }, singleLine = true,
+        visualTransformation = if (hidden) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None)
+}
+
+@Composable
+fun TopBar(title: String) {
     val battery = LocalContext.current.getSystemService(BatteryManager::class.java)
-    var time by remember { mutableStateOf("") }
-    var level by remember { mutableIntStateOf(0) }
+    var status by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
-        val format = SimpleDateFormat("HH:mm  |  dd/MM", Locale.getDefault())
+        val format = SimpleDateFormat("HH:mm | dd/MM", Locale.getDefault())
         while (true) {
-            time = format.format(Date())
-            level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            status = format.format(Date()) + " | " +
+                battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) + "%"
             delay(5_000)
         }
     }
-    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-        Text("NEXUS", fontWeight = FontWeight.Black, letterSpacing = 4.sp)
-        Text("$time  |  $level%")
-    }
-}
-
-/** Onda animada desenhada em código, no clima do menu de um portátil. */
-@Composable
-fun Wave() {
-    val phase by rememberInfiniteTransition(label = "wave").animateFloat(
-        0f, (2 * PI).toFloat(), infiniteRepeatable(tween(9000, easing = LinearEasing)), label = "phase")
-    Canvas(Modifier.fillMaxSize()) {
-        repeat(3) { layer ->
-            val path = Path()
-            path.moveTo(0f, size.height)
-            for (i in 0..60) {
-                val t = i / 60f
-                val y = size.height * (0.6f + layer * 0.07f) + sin(t * 5f + phase + layer) * size.height * 0.06f
-                path.lineTo(t * size.width, y)
-            }
-            path.lineTo(size.width, size.height)
-            path.close()
-            drawPath(path, Color.White.copy(alpha = 0.07f))
-        }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("NEXUS", Modifier.weight(1f), fontWeight = FontWeight.Black)
+        Text(title, Modifier.weight(2f), textAlign = TextAlign.Center, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+        Text(status, Modifier.weight(1f), textAlign = TextAlign.End, fontSize = 12.sp)
     }
 }
